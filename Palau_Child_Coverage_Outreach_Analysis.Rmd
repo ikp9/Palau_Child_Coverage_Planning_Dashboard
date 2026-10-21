@@ -205,7 +205,7 @@ interest.
 
 #Set the "age as of" date. For example, age 19 - 35 months *as of January 1, 2026*
 
-age_as_of_date <- ymd("2026-04-01")
+age_as_of_date <- ymd("2026-10-19")
 
 roster2 <- roster %>% 
   mutate(
@@ -278,7 +278,7 @@ interest.
 ```{r reminder2, include=FALSE}
 #Set the "age as of" date. For example, age 19 - 35 months *as of January 1, 2026*
 
-age_as_of_date <- ymd("2026-04-01")
+age_as_of_date <- ymd("2026-10-19")
 
 reminder2 <- reminder %>% 
   mutate(
@@ -479,7 +479,7 @@ reminder3 <- reminder3 %>%
     )
   ) %>%
   select(
-    patient_id, primary_contact_lastname_firstname, age_months, onreminder, rr_county,
+    patient_id, primary_contact_lastname_firstname, telephone, cell_phone, age_months, onreminder, rr_county,
     address_line_1, address_line_2, city, state, zip,
     immunization_recommendations,
     final_count, nonfinal_count,
@@ -609,7 +609,7 @@ interest.
 
 ```{r clean detail, include=FALSE}
 
-age_as_of_date <- ymd("2026-04-01")
+age_as_of_date <- ymd("2026-10-19")
 
 detail2 <-detail %>% 
   mutate(
@@ -2399,6 +2399,8 @@ clean7 <- clean6 %>%
     last_name,
     first_name,
     primary_contact_lastname_firstname,
+    telephone,
+    cell_phone,
     gender,
     dob,
     age_months,
@@ -2679,6 +2681,8 @@ patients_needing_vaccination <- clean12_merged %>%
     last_name,
     first_name,
     primary_contact_lastname_firstname,
+    telephone,
+    cell_phone,
     gender,
     dob,
     age_months,
