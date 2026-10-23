@@ -9,6 +9,17 @@ library(leaflet)
 library(plotly)
 library(here)
 
+# Use a key-free basemap for every map, including published deployments.
+# CARTO Positron tiles now require a CARTO-issued API key.
+add_dashboard_basemap <- function(map) {
+  leaflet::addTiles(
+    map,
+    urlTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attribution = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    options = leaflet::tileOptions(maxZoom = 19)
+  )
+}
+
 # ==============================================================================
 # Project paths and required files
 # ==============================================================================
@@ -1061,7 +1072,7 @@ server <- function(input, output, session) {
     ]
     
     m <- leaflet(x) %>%
-      addProviderTiles(providers$CartoDB.Positron) %>%
+      add_dashboard_basemap() %>%
       addCircleMarkers(
         ~longitude,
         ~latitude,
@@ -1155,7 +1166,7 @@ server <- function(input, output, session) {
     )
     
     m <- leaflet(x) %>%
-      addProviderTiles(providers$CartoDB.Positron) %>%
+      add_dashboard_basemap() %>%
       addCircleMarkers(
         ~longitude,
         ~latitude,
@@ -1213,7 +1224,7 @@ server <- function(input, output, session) {
   
   output$overview_map <- renderLeaflet({
     x <- filtered() %>% filter(!is.na(latitude), !is.na(longitude))
-    m <- leaflet(x) %>% addProviderTiles(providers$CartoDB.Positron) %>%
+    m <- leaflet(x) %>% add_dashboard_basemap() %>%
       addCircleMarkers(~longitude, ~latitude, radius=~pmax(5, sqrt(child_population)),
                        color=~pal_priority(priority_group), fillOpacity=.8, stroke=TRUE,
                        label = ~paste0(
@@ -1250,7 +1261,7 @@ server <- function(input, output, session) {
       )
     
     leaflet(x) %>%
-      addProviderTiles(providers$CartoDB.Positron) %>%
+      add_dashboard_basemap() %>%
       addCircleMarkers(
         ~longitude,
         ~latitude,
@@ -1649,7 +1660,7 @@ server <- function(input, output, session) {
     hub_lat <- input_or(input$hub_lat, 7.34027834639506)
 
     m <- leaflet() %>%
-      addProviderTiles(providers$CartoDB.Positron) %>%
+      add_dashboard_basemap() %>%
       addMarkers(hub_lon, hub_lat, label = "Departure hub")
 
     if (nrow(it)) {
