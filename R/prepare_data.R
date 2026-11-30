@@ -1,5 +1,5 @@
 # ==============================================================================
-# Shore to Shot Dashboard - Palau
+# Palau Child Coverage Planning Dashboard
 # Prepare patient-, community-, geography-, and vaccine-level dashboard datasets
 # ==============================================================================
 
@@ -10,6 +10,12 @@ library(tidyr)
 library(readxl)
 library(tibble)
 library(here)
+
+source(here::here("R", "report_inputs.R"))
+source(here::here("R", "palau_geography.R"))
+source(here::here("R", "individual_risk.R"))
+source(here::here("R", "community_priority.R"))
+source(here::here("R", "export_community_priority_scores.R"))
 
 # ==============================================================================
 # 1. Paths and settings
@@ -36,16 +42,6 @@ geography_qa_output_file <- file.path(data_dir, "qa_palau_geography_assignments.
 reminder_qa_output_file <- file.path(data_dir, "qa_reminder_coordinate_sources.csv")
 
 high_individual_risk_threshold <- 70
-
-# Provisional operational-access values used by the inherited priority score.
-# Review with the Palau program before treating these as final travel categories.
-palau_remoteness_lookup <- c(
-  HATOHOBEI = 1,
-  SONSOROL = 1,
-  ANGAUR = 0.5,
-  KAYANGEL = 0.5,
-  PELELIU = 0.5
-)
 
 # ==============================================================================
 # 2. Helpers
@@ -114,29 +110,9 @@ percentile_100 <- function(x) {
 }
 
 resolve_patient_file <- function(directory) {
-  if (!dir.exists(directory)) {
-    stop("Analytic output directory not found: ", directory, call. = FALSE)
-  }
-
-  matching_files <- list.files(
-    directory,
-    pattern = "^Dataset 2_Palau_2-83 Mos_DeID_Full_Dataset_.*\\.(csv|xlsx|xls)$",
-    full.names = TRUE,
-    ignore.case = TRUE
-  )
-
-  if (length(matching_files) == 0) {
-    stop(
-      paste0(
-        "No Palau deidentified patient dataset found in: ", directory,
-        "\\nExpected a file named like Dataset 2_Palau_2-83 Mos_DeID_Full_Dataset_MMDDYY.xlsx"
-      ),
-      call. = FALSE
-    )
-  }
-
-  info <- file.info(matching_files)
-  matching_files[[order(info$mtime, decreasing = TRUE)[1]]]
+  latest_dated_file(directory,
+    "^Dataset 2_Palau_2-83 Mos_DeID_Full_Dataset_.*\\.(csv|xlsx|xls)$",
+    "Palau analytic patient dataset")
 }
 
 read_patient_data <- function(path) {
@@ -180,18 +156,6 @@ find_column <- function(data, candidates, required = TRUE) {
     "Could not find a required column. Expected one of: ",
     paste(candidates, collapse = ", "),
     call. = FALSE
-  )
-}
-
-standardize_palau_county <- function(x) {
-  value <- normalize_join_text(x)
-  value[value %in% c("", "NA", "N/A", "UNKNOWN", "UNK", "ZZ-UNKNOWN-PALAU")] <- NA_character_
-  recode(
-    value,
-    "NGARCHELONG" = "NGARCHELONG",
-    "NGERCHELONG" = "NGARCHELONG",
-    "NGARACHELONG" = "NGARCHELONG",
-    "NGEREMLENGUI" = "NGAREMLENGUI"
   )
 }
 
@@ -244,25 +208,6 @@ if (!"KOROR" %in% valid_counties) {
   stop("The Palau county coordinate file must contain KOROR for the default assignment rule.", call. = FALSE)
 }
 
-clinic_match_order <- valid_counties[order(nchar(valid_counties), decreasing = TRUE)]
-
-infer_county_from_clinic <- function(clinic) {
-  clinic_key <- normalize_join_text(clinic) %>%
-    str_replace_all("\\bNGERCHELONG\\b|\\bNGARACHELONG\\b", "NGARCHELONG") %>%
-    str_replace_all("\\bNGEREMLENGUI\\b", "NGAREMLENGUI")
-
-  vapply(
-    clinic_key,
-    function(value) {
-      if (is.na(value) || value == "") return(NA_character_)
-      matches <- clinic_match_order[str_detect(value, fixed(clinic_match_order))]
-      if (length(matches) == 0) return(NA_character_)
-      matches[[1]]
-    },
-    character(1)
-  )
-}
-
 # ==============================================================================
 # 4. Population and land-area lookup from the same county workbook
 # ==============================================================================
@@ -274,7 +219,7 @@ population_area_lookup <- county_lookup %>%
 # 5. Read and standardize the newest patient dataset
 # ==============================================================================
 
-patient_file <- resolve_patient_file(patient_data_dir)
+patient_file <- getOption("palau.patient_file", resolve_patient_file(patient_data_dir))
 patient_raw <- read_patient_data(patient_file)
 
 names_trimmed <- str_squish(names(patient_raw))
@@ -286,13 +231,15 @@ for (canonical in c("state", "region", "county", "rr_county", "clinic")) {
 required_patient_columns <- c(
   "patient_id", "county", "clinic", "agegroup", "age_months",
   "days_since_last_vax", "onreminder", "utd_no_mmr", "mmr_utd",
-  "individual_risk_score",
+  "analysis_date",
   "dtap1utd", "dtap2utd", "dtap3utd", "dtap4utd", "dtap54utd",
   "ipv1utd", "ipv2utd", "ipv3utd", "ipv43utd",
   "mmr1utd", "mmr2utd",
   "hib1utd", "hib2utd", "hib3utd", "hib_utd",
   "hepb2utd", "hepb3utd",
-  "pcv1utd", "pcv2utd", "pcv3utd", "pcv4utd", "pcv_utd"
+  "pcv1utd", "pcv2utd", "pcv3utd", "pcv4utd", "pcv_utd",
+  "need_dtap", "need_ipv", "need_mmr", "need_hib", "need_hepb", "need_pcv", "need_rota",
+  "PedVaxHib", "Vaxelis", "Pediarix", "DTaP_Single", "IPV_Single", "MMR_Single", "Prevnar", "RotaTeq"
 )
 missing_patient_columns <- setdiff(required_patient_columns, names(patient_raw))
 if (length(missing_patient_columns) > 0) {
@@ -307,26 +254,12 @@ if (!"rr_county" %in% names(patient_raw)) patient_raw$rr_county <- NA_character_
 if (!"state" %in% names(patient_raw)) patient_raw$state <- "PALAU"
 if (!"region" %in% names(patient_raw)) patient_raw$region <- NA_character_
 
-patient <- patient_raw %>%
-  mutate(
-    clinic_key = normalize_join_text(clinic),
-    county_input = standardize_palau_county(county),
-    inferred_county = infer_county_from_clinic(clinic),
+analysis_date <- dashboard_analysis_date(patient_raw)
+if (anyDuplicated(patient_raw$patient_id)) stop("Duplicate patient IDs in analytic dataset.")
 
-    county_join = case_when(
-      county_input %in% valid_counties ~ county_input,
-      inferred_county %in% valid_counties ~ inferred_county,
-      TRUE ~ "KOROR"
-    ),
-    geography_assignment_source = case_when(
-      county_input %in% valid_counties ~ "Valid county field",
-      inferred_county %in% valid_counties ~ "County name found in clinic",
-      TRUE ~ "Koror default"
-    ),
-    county = county_join,
-    state = "PALAU",
-    region = "PALAU"
-  ) %>%
+patient <- patient_raw %>%
+  assign_palau_geography(valid_counties) %>%
+  mutate(county_join = county, state = "PALAU", region = "PALAU") %>%
   left_join(county_lookup, by = "county_join") %>%
   mutate(
     region = "PALAU",
@@ -344,10 +277,11 @@ patient <- patient_raw %>%
       agegroup %in% c(7, 8, 9) & dtap54utd == 1 & ipv43utd == 1 & mmr2utd == 1 & (hib3utd == 1 | hib_utd == 1) & hepb3utd == 1 & (pcv4utd == 1 | pcv_utd == 1) ~ 1,
       TRUE ~ 0
     ),
-    months_since_last_vax = if_else(is.na(days_since_last_vax), NA_real_, pmin(days_since_last_vax / 30.4375, 36)),
+    months_since_last_vax = if_else(is.na(days_since_last_vax), NA_real_, pmin(pmax(days_since_last_vax / 30.4375, 0), 36)),
     not_utd = as.integer(utd == 0),
     not_utd_no_mmr = if_else(is.na(utd_no_mmr), NA_integer_, as.integer(utd_no_mmr == 0)),
     mmr_not_utd = if_else(is.na(mmr_utd), NA_integer_, as.integer(mmr_utd == 0)),
+    individual_risk_score = palau_individual_risk(utd_no_mmr, mmr_utd, days_since_last_vax),
     high_individual_risk = if_else(is.na(individual_risk_score), NA_integer_, as.integer(individual_risk_score >= high_individual_risk_threshold)),
     reminder_location = clean_display_text(county),
     reminder_latitude = latitude,
@@ -457,13 +391,6 @@ community_summary <- county_lookup %>%
     census_under5 = NA_real_,
     under5_density_km2 = NA_real_,
     
-    remoteness = coalesce(
-      as.numeric(palau_remoteness_lookup[county_join]),
-      0
-    ),
-    
-    access_component = 100 * remoteness,
-    
     median_risk_component =
       pmin(pmax(median_individual_risk, 0), 100),
     
@@ -493,14 +420,6 @@ community_summary <- county_lookup %>%
     density_percentile_component =
       percentile_100(log_population_density),
     
-    # Sparse communities receive a higher operational-access score.
-    low_density_component = case_when(
-      !is.na(density_percentile_component) ~
-        100 - density_percentile_component,
-      
-      TRUE ~ NA_real_
-    ),
-    
     # Dense communities receive a higher transmission-potential score.
     high_density_component = case_when(
       !is.na(density_percentile_component) ~
@@ -513,9 +432,6 @@ community_summary <- county_lookup %>%
       is.na(population_density_km2),
     
     # Neutral fallback only if a population/area match is missing.
-    low_density_component_for_score =
-      coalesce(low_density_component, 50),
-    
     high_density_component_for_score =
       coalesce(high_density_component, 50),
     
@@ -526,78 +442,28 @@ community_summary <- county_lookup %>%
       high_density_component_for_score *
       community_patient_risk_component / 100,
     
-    burden_component =
-      rescale_100(log1p(high_risk_n)),
-    
-    priority_score = round(
-      0.90 * community_patient_risk_component +
-        0.010 * access_component +
-        0.010 * low_density_component_for_score +
-        0.040 * transmission_component +
-        0.040 * burden_component,
-      1
-    ),
-    
-    priority_rank =
-      min_rank(desc(priority_score))
-  )
-
-# ------------------------------------------------------------------------------
-# Convert continuous priority scores to Low / Moderate / High groups
-# ------------------------------------------------------------------------------
-
-priority_cutpoints <- quantile(
-  community_summary$priority_score,
-  probs = c(1 / 3, 2 / 3),
-  na.rm = TRUE,
-  names = FALSE
-)
-
-community_summary <- community_summary %>%
-  mutate(
-    priority_group = factor(
-      case_when(
-        is.na(priority_score) ~ NA_character_,
-
-        # Highest score tertile.
-        priority_score > priority_cutpoints[2] ~ "High",
-
-        # Severe coverage gaps are always High.
-        utd_coverage < 30 | mmr_coverage < 50 ~ "High",
-
-        # Remote communities with substantial coverage gaps
-        # cannot be classified as Low.
-        remoteness == 1 &
-          (utd_coverage < 50 | mmr_coverage < 50) ~ "Moderate",
-
-        # Middle score tertile.
-        priority_score > priority_cutpoints[1] ~ "Moderate",
-
-        TRUE ~ "Low"
-      ),
-      levels = c("Low", "Moderate", "High"),
-      ordered = TRUE
-    ),
-
-    # Population/area fields now participate in dashboard readiness QA.
-    data_quality_flag = case_when(
-      is.na(latitude) | is.na(longitude) ~ "Missing coordinates",
-      is.na(census_total) ~ "Missing Census match",
-      is.na(area_km2) ~ "Missing land area",
-      is.na(population_density_km2) ~ "Missing population density",
-      child_population < 5 ~ "Small denominator",
-      TRUE ~ "Ready"
-    ),
-
-    # Routing itself only requires usable map coordinates.
-    routing_ready = !is.na(latitude) & !is.na(longitude)
+    burden_component = rescale_100(log1p(high_risk_n)),
+    analysis_date = analysis_date,
+    # Preserve every applicable quality flag; review adds denominator flags.
+    data_quality_flag = vapply(seq_len(n()), function(i) {
+      flags <- c(
+        if (is.na(latitude[i]) || is.na(longitude[i])) "Missing coordinates",
+        if (is.na(census_total[i])) "Missing Census match",
+        if (is.na(area_km2[i])) "Missing land area",
+        if (is.na(population_density_km2[i])) "Missing population density",
+        if (child_population[i] == 0) "No analytic children"
+      )
+      if (length(flags)) paste(flags, collapse = "; ") else "Ready"
+    }, character(1)),
+    mapping_ready = !is.na(latitude) & !is.na(longitude)
   ) %>%
-  arrange(priority_rank, county)
+  apply_community_priority()
 
 # ==============================================================================
 # 7. Vaccine and product needs
 # ==============================================================================
 
+vaccine_need_map <- c(DTaP = "need_dtap", IPV = "need_ipv", MMR = "need_mmr", HepB = "need_hepb", Hib = "need_hib", PCV = "need_pcv")
 vaccine_map <- c(DTaP = "dtap_utd", IPV = "ipv_utd", MMR = "mmr_utd", HepB = "hepb_utd", Hib = "hib_utd", PCV = "pcv_utd")
 available_vaccine_map <- vaccine_map[vaccine_map %in% names(patient)]
 
@@ -608,7 +474,7 @@ community_vaccine_needs <- lapply(names(available_vaccine_map), function(vaccine
     group_by(community_id, state, region, county) %>%
     summarise(
       eligible_children = sum(!is.na(.data[[vaccine_variable]])),
-      children_due = sum(.data[[vaccine_variable]] == 0, na.rm = TRUE),
+      children_due = sum(.data[[vaccine_need_map[[vaccine_name]]]] == 1, na.rm = TRUE),
       children_utd = sum(.data[[vaccine_variable]] == 1, na.rm = TRUE),
       vaccine_coverage = if_else(eligible_children > 0, 100 * children_utd / eligible_children, NA_real_),
       .groups = "drop"
@@ -650,6 +516,13 @@ write_csv(community_summary, community_output_file, na = "")
 write_csv(community_vaccine_needs, vaccine_output_file, na = "")
 write_csv(community_product_needs, product_output_file, na = "")
 write_csv(patient_dashboard, patient_output_file, na = "")
+
+priority_workbook <- export_community_priority_scores(
+  community_summary, patient_data_dir, source_file = patient_file, data_as_of = analysis_date
+)
+write_csv(tibble(analysis_date = analysis_date, patient_source = basename(patient_file),
+                 priority_definition = "palau_2026_11"),
+          file.path(data_dir, "dashboard_metadata.csv"))
 
 message("Palau data preparation complete.")
 message("Using patient dataset: ", normalizePath(patient_file, winslash = "/", mustWork = FALSE))

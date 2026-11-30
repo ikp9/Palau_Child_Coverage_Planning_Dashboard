@@ -1,5 +1,5 @@
 ---
-title: "Palau Child Coverage and Outreach Planning"
+title: "Palau Child Coverage and Vaccination Planning"
 author: "Report provided by: USAPI Assessment Team | Surveillance & Epidemiology Branch | ISD | NCIRD | CDC"
 date: "Generated on `r format(Sys.Date(), '%B %d, %Y')`"
 output:
@@ -89,30 +89,19 @@ here::dr_here()
 ```{r input files, include=FALSE}
 # -------------------------------------------------------------------
 # Input files
-# The most recently modified matching WebIZ report is selected.
+# The newest dated, matched set of WebIZ reports is selected.
 # -------------------------------------------------------------------
 
-find_latest_report <- function(pattern, description) {
-  candidates <- list.files(
-    raw_data_dir,
-    pattern = pattern,
-    full.names = TRUE,
-    ignore.case = TRUE
-  )
-
-  if (length(candidates) == 0) {
-    stop(
-      "No ", description, " report was found in ", raw_data_dir,
-      ". Expected a filename matching: ", pattern
-    )
-  }
-
-  candidates[[which.max(file.info(candidates)$mtime)]]
-}
-
-roster_file <- find_latest_report("^Roster.*\\.xlsx$", "roster")
-detail_file <- find_latest_report("^Details.*\\.xlsx$", "patient detail")
-reminder_file <- find_latest_report("^RR.*\\.xlsx$", "reminder/recall")
+source(here::here("R", "report_inputs.R"))
+source(here::here("R", "palau_geography.R"))
+source(here::here("R", "individual_risk.R"))
+report_files <- resolve_palau_reports(raw_data_dir)
+roster_file <- report_files[["roster"]]
+detail_file <- report_files[["detail"]]
+reminder_file <- report_files[["routine"]]
+geography_reminder_file <- report_files[["allvax"]]
+age_as_of_date <- as.Date(getOption("palau.analysis_date", report_date(roster_file)))
+if (length(age_as_of_date) != 1L || is.na(age_as_of_date)) stop("Invalid Palau analysis date.")
 
 # Palau county coordinates, 2020 population, land area, and density.
 palau_geo_file <- file.path(
@@ -125,6 +114,7 @@ required_input_files <- c(
   roster_file,
   detail_file,
   reminder_file,
+  geography_reminder_file,
   palau_geo_file
 )
 
@@ -154,16 +144,24 @@ STEP 3: Import Reminder/Recall
 ```{r import data, include=FALSE}
 
 # Import roster
-roster <- rio::import(roster_file) %>%
+roster <- readxl::read_excel(roster_file, guess_max = 100000) %>%
   janitor::clean_names()
 
 # Import patient detail with services
-detail <- rio::import(detail_file) %>%
+detail <- readxl::read_excel(detail_file, guess_max = 100000) %>%
   janitor::clean_names()
 
-# Import reminder/recall
-reminder <- rio::import(reminder_file) %>%
+# Only ROUTINE supplies onreminder, recommendations, and routine needs.
+reminder <- readxl::read_excel(reminder_file, guess_max = 100000) %>%
   janitor::clean_names()
+
+# ALLVAX contributes geography only. Never join its vaccine recommendations.
+geography_reminder <- readxl::read_excel(geography_reminder_file, guess_max = 100000) %>%
+  janitor::clean_names() %>%
+  select(patient_id, county)
+if (anyDuplicated(as.character(reminder$patient_id))) {
+  stop("ROUTINE contains duplicate patient IDs. Resolve duplicates before analysis.")
+}
 
 # Import the Palau county workbook created for this project.
 palau_county_raw <- readxl::read_excel(
@@ -199,13 +197,13 @@ STEP 3: Create age groups - depending on what you need
 STEP 4: Filter (remove) anyone who is not in the age group(s) of
 interest.
 
-## !!!! UPDATE AS OF DATE AS NEEDED !!!!
+## Analysis date from the matched input reports
 
 ```{r clean roster, include=FALSE}
 
-#Set the "age as of" date. For example, age 19 - 35 months *as of January 1, 2026*
+# The report date is shared by all patient age calculations.
 
-age_as_of_date <- ymd("2026-10-19")
+# age_as_of_date is set once from the report date above.
 
 roster2 <- roster %>% 
   mutate(
@@ -273,16 +271,16 @@ STEP 3: Create age groups - depending on what you need.
 STEP 4: Filter (remove) anyone who is not in the age group(s) of
 interest.
 
-## !!!! UPDATE AS OF DATE AS NEEDED !!!!
+## Analysis date from the matched input reports
 
 ```{r reminder2, include=FALSE}
-#Set the "age as of" date. For example, age 19 - 35 months *as of January 1, 2026*
+# The report date is shared by all patient age calculations.
 
-age_as_of_date <- ymd("2026-10-19")
+# Use the same report date as the roster.
 
 reminder2 <- reminder %>% 
   mutate(
-    onreminder = 1,   # Step 1: Create a "flag" for if the child is on the roster
+    onreminder = 1L,  # Membership in the ROUTINE report only.
     
     # Step 2: "Parse" DOB, calculate age in months, and age in years
     age_months = floor(time_length(interval(dob, age_as_of_date), "months")),
@@ -327,7 +325,7 @@ reminder2 %>%
 
 STEP 1: Parse out vaccine types
 
-STEP 2: Detepalaune whether the dose is considered "final" based on age
+STEP 2: Determine whether the dose is considered "final" based on age
 
 STEP 3: Create categorizations for delinquency according to the
 recommended schedule
@@ -605,11 +603,11 @@ STEP 3: Create age groups - depending on what you need.
 STEP 4: Filter (remove) anyone who is not in the age group(s) of
 interest.
 
-## !!!! UPDATE AS OF DATE AS NEEDED !!!!
+## Analysis date from the matched input reports
 
 ```{r clean detail, include=FALSE}
 
-age_as_of_date <- ymd("2026-10-19")
+# Use the same report date as the roster.
 
 detail2 <-detail %>% 
   mutate(
@@ -1513,36 +1511,17 @@ writexl::write_xlsx(
 Palau does not have usable sub-county data in this workflow. The geographic
 hierarchy used here is:
 
-1. Keep a valid patient county when present.
-2. If county is missing or does not match the county workbook, search the clinic
-   name for a known Palau county.
+1. Preserve a valid roster county. For missing, unknown, or invalid roster counties, use a valid ALLVAX county, then a valid ROUTINE county.
+2. If these are missing or invalid, search the clinic name for a known Palau county.
 3. If no known county appears in the clinic name, assign the patient to Koror.
-4. Set `state = "PALAU"` and retain `region = "PALAU"` only as a compatibility
+4. Retain the source of each assignment for QA. ALLVAX never changes `onreminder`.
+5. Set `state = "PALAU"` and retain `region = "PALAU"` only as a compatibility
    field. The dashboard does not expose a region selector.
 
 ```{r updated cleaning counties, include=FALSE}
 # =============================================================================
 # Palau GEOGRAPHY CLEANING
 # =============================================================================
-
-normalize_palau_text <- function(x) {
-  x %>%
-    as.character() %>%
-    str_replace_all("\\u00A0", " ") %>%
-    str_squish() %>%
-    str_to_upper()
-}
-
-standardize_palau_county <- function(x) {
-  value <- normalize_palau_text(x)
-  value[value %in% c("", "NA", "N/A", "UNKNOWN", "UNK", "ZZ-UNKNOWN-PALAU")] <- NA_character_
-  recode(
-    value,
-    "NGERCHELONG" = "NGARCHELONG",
-    "NGARACHELONG" = "NGARCHELONG",
-    "NGEREMLENGUI" = "NGAREMLENGUI"
-  )
-}
 
 palau_county_lookup <- palau_county_raw %>%
   transmute(
@@ -1568,56 +1547,19 @@ palau_county_lookup <- palau_county_raw %>%
   distinct(county, .keep_all = TRUE)
 
 valid_palau_counties <- palau_county_lookup$county
-clinic_match_order <- valid_palau_counties[
-  order(nchar(valid_palau_counties), decreasing = TRUE)
-]
-
-if (!"KOROR" %in% valid_palau_counties) {
-  stop("The Palau county workbook must contain KOROR for the default assignment rule.")
-}
-
-infer_palau_county_from_clinic <- function(clinic) {
-  clinic_key <- normalize_palau_text(clinic) %>%
-    str_replace_all("\\bNGERCHELONG\\b|\\bNGARACHELONG\\b", "NGARCHELONG") %>%
-    str_replace_all("\\bNGEREMLENGUI\\b", "NGAREMLENGUI")
-
-  vapply(
-    clinic_key,
-    function(value) {
-      if (is.na(value) || value == "") return(NA_character_)
-      matches <- clinic_match_order[
-        str_detect(value, fixed(clinic_match_order))
-      ]
-      if (length(matches) == 0) return(NA_character_)
-      matches[[1]]
-    },
-    character(1)
-  )
-}
-
+allvax_geography <- palau_geography_lookup(geography_reminder, valid_palau_counties)
 clean3 <- clean2 %>%
+  left_join(allvax_geography, by = "patient_id", relationship = "many-to-one") %>%
+  assign_palau_geography(valid_palau_counties) %>%
   mutate(
-    county_roster = standardize_palau_county(county),
-    clinic_inferred_county = infer_palau_county_from_clinic(clinic),
-    county = case_when(
-      county_roster %in% valid_palau_counties ~ county_roster,
-      clinic_inferred_county %in% valid_palau_counties ~ clinic_inferred_county,
-      TRUE ~ "KOROR"
-    ),
-    geography_assignment_source = case_when(
-      county_roster %in% valid_palau_counties ~ "Valid county field",
-      clinic_inferred_county %in% valid_palau_counties ~ "County name found in clinic",
-      TRUE ~ "Koror default"
-    ),
+    allvax_geography_conflict = coalesce(allvax_geography_conflict, FALSE),
     city = NA_character_,
     state = "PALAU",
-    region = "PALAU"
+    region = "PALAU",
+    analysis_date = age_as_of_date
   ) %>%
-  filter(!is.na(patient_id)) %>%
-  select(
-    -county_roster,
-    -clinic_inferred_county
-  )
+  filter(!is.na(patient_id))
+stopifnot(nrow(clean3) == n_distinct(clean3$patient_id))
 ```
 
 QA county data
@@ -2124,7 +2066,7 @@ hib_utd = case_when(
   #CREATE Palau-SPECIFIC MMR RECOMMENDATION - this is for field master list only, not for risk score
 
   mmr_date1 = as.Date(mmr_date1),
-  days_since_mmr1 = as.numeric(Sys.Date() - mmr_date1),
+  days_since_mmr1 = as.numeric(age_as_of_date - mmr_date1),
 
   need_mmr = str_detect(
     immunization_recommendations,
@@ -2342,12 +2284,12 @@ utd_no_mmr = case_when(
 
   #time since last vax
  years_since_last_vax = time_length(
-      interval(last_vaccination_date, Sys.Date()),
+      interval(last_vaccination_date, age_as_of_date),
       unit = "years"
     ),
 
  days_since_last_vax = time_length(
-      interval(last_vaccination_date, Sys.Date()),
+      interval(last_vaccination_date, age_as_of_date),
       unit = "days"
     ),
 
@@ -2409,7 +2351,12 @@ clean7 <- clean6 %>%
     address_line_1,
     address_line_2,
     city,
+    county_roster,
     rr_county,
+    rr_allvax_county,
+    allvax_geography_conflict,
+    geography_assignment_source,
+    analysis_date,
     county,
     state,
     region,
@@ -2506,7 +2453,7 @@ names(clean7)
 
 # Assign Palau county coordinates and reminder/recall map coordinates
 
-All coverage, priority, reminder/recall, profile, and routing layers use the
+All coverage, priority, reminder/recall, profile, and planning layers use the
 county coordinates in `Palau_State_Population_Area_Density_2020.xlsx`. Palau has
 no sub-county mapping in this workflow.
 
@@ -2587,11 +2534,7 @@ clean12_merged <- clean11_merged %>%
     #scale from 1 to 0
     t_i_tilde = t_i / 36,
 
-    individual_risk_score = 100 * (
-      0.20 * if_else(utd_no_mmr == 1, 1, 0, missing = 0) +
-      0.55 * if_else(mmr_utd == 0, 1, 0, missing = 0) +
-      0.25 * t_i_tilde
-    )
+    individual_risk_score = palau_individual_risk(utd_no_mmr, mmr_utd, days_since_last_vax)
   )
 ```
 
@@ -2608,10 +2551,6 @@ clean12_merged%>%
 
 ```{r export_excel, echo=FALSE}
 getwd()
-
-if (!requireNamespace("openxlsx", quietly = TRUE)) {
-  install.packages("openxlsx")
-}
 
 today <- format(Sys.Date(), "%m%d%y")
 
@@ -2742,6 +2681,15 @@ The deidentified Dataset 2 workbook created above is the input expected by
 `data/Palau_State_Population_Area_Density_2020.xlsx` for the 16 county names,
 coordinates, 2020 population, land area, and calculated population density. All
 maps and summaries use county geography only.
+
+```{r refresh dashboard, include=FALSE}
+# Use this run's exact export, even when older files have a newer modified time.
+local({
+  previous <- options(palau.patient_file = deid_dataset_file)
+  on.exit(options(previous))
+  source(here::here("R", "prepare_data.R"), local = new.env(parent = globalenv()))
+})
+```
 
 #Summary Statistics Tables
 Creates on Excel workbook with the following tables:

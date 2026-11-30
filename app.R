@@ -28,10 +28,9 @@ add_dashboard_basemap <- function(map) {
 # app can run from different user directories without editing local paths.
 project_dir <- here::here()
 
-route_functions_file <- here::here(
-  "R",
-  "route_functions.R"
-)
+source(here::here("R", "report_inputs.R"))
+source(here::here("R", "community_priority.R"))
+source(here::here("R", "export_community_priority_scores.R"))
 
 prepare_data_file <- here::here(
   "R",
@@ -44,7 +43,6 @@ styles_file <- here::here(
 )
 
 required_project_files <- c(
-  route_functions_file,
   prepare_data_file
 )
 
@@ -62,7 +60,7 @@ if (length(missing_project_files) > 0) {
       ),
       "\n\nDetected project root:\n  ",
       project_dir,
-      "\n\nOpen Palau_Coverage_Outreach_Dashboard.Rproj and rerun the app."
+      "\n\nOpen Palau_Child_Coverage_Planning_Dashboard.Rproj and rerun the app."
     ),
     call. = FALSE
   )
@@ -80,17 +78,12 @@ if (!file.exists(styles_file)) {
   )
 }
 
-# Load route-planning functions.
-source(
-  route_functions_file,
-  local = FALSE
-)
-
 # ==============================================================================
 # Dashboard-ready data files
 # ==============================================================================
 
 dashboard_files <- c(
+  metadata = here::here("data", "dashboard_metadata.csv"),
   community = here::here(
     "data",
     "community_summary.csv"
@@ -183,6 +176,26 @@ patient <- read_csv(
   locale = locale(encoding = "windows-1252"),
   show_col_types = FALSE
 )
+
+# Review rules also apply to cached summaries without changing their numerical inputs.
+community <- apply_community_priority(community)
+dashboard_as_of <- dashboard_analysis_date(patient)
+geography_choices <- c("Palau overall" = "PALAU", setNames(
+  sort(unique(community$county)), str_to_title(str_to_lower(sort(unique(community$county))))
+))
+planning_vaccine_map <- c(DTaP = "need_dtap", IPV = "need_ipv", MMR = "need_mmr",
+                         Hib = "need_hib", HepB = "need_hepb", PCV = "need_pcv", Rotavirus = "need_rota")
+planning_product_map <- c(PedVaxHib = "PedVaxHib", Vaxelis = "Vaxelis", Pediarix = "Pediarix",
+                         "DTaP single" = "DTaP_Single", "IPV single" = "IPV_Single",
+                         "MMR single" = "MMR_Single", Prevnar = "Prevnar", RotaTeq = "RotaTeq")
+summarise_planning_needs <- function(data, variables, label, count_label) {
+  missing <- setdiff(unname(variables), names(data))
+  if (length(missing)) stop("Rebuild the Palau analysis. Missing planning fields: ", paste(missing, collapse = ", "))
+  counts <- vapply(variables, function(variable) sum(data[[variable]] == 1, na.rm = TRUE), numeric(1))
+  out <- data.frame(names(variables), unname(counts), check.names = FALSE)
+  names(out) <- c(label, count_label)
+  out
+}
 
 # Dashboard coverage components mirror the age-specific requirements used in
 # the analytic UTD-for-age definition. Defining them here also corrects the
@@ -454,17 +467,22 @@ filter_coverage_age <- function(data, age_group) {
 }
 
 ui <- page_navbar(
-  title = "From Shore to Shot",
+  title = NULL,
+  window_title = "Palau Child Coverage Planning",
   fillable = FALSE,
   theme = bs_theme(version = 5, primary = "#0056a6", navbar_bg = "#003e73"),
-  header = tags$head(tags$link(rel="stylesheet", href="styles.css")),
+  header = tagList(
+    tags$head(tags$link(rel="stylesheet", href="styles.css")),
+    tags$p(class = "data-as-of", paste("Data as of", format(dashboard_as_of, "%B %d, %Y")))
+  ),
   nav_panel(
-    "Situation overview",
+    "Child Situation Overview",
     
     layout_sidebar(
       fillable = FALSE,
       
       sidebar = sidebar(
+        p(class = "small-note", "This page reflects summary indicators among all children 2 - 83 months. See the Child Vaccination Coverage page for a breakdown by age group."),
         sliderInput(
           "min_priority",
           "Minimum priority score",
@@ -475,7 +493,7 @@ ui <- page_navbar(
         
         checkboxInput(
           "ready_only",
-          "Only counties ready for routing",
+          "Only counties with map coordinates",
           FALSE
         ),
         
@@ -483,17 +501,15 @@ ui <- page_navbar(
           class = "small-note",
           paste0(
             "Priority score: 90% community patient risk, ",
-            "1% access/remoteness, ",
-            "1% low-density access difficulty, ",
-            "4% high-density transmission potential, and ",
-            "4% high-risk child burden."
+            "5% high-density transmission potential, and ",
+            "5% high-risk child burden."
           )
         )
       ),
       
       layout_columns(
         value_box(
-          title = "Children",
+          title = "Children 2 - 83 months",
           value = textOutput("n_children"),
           showcase = bsicons::bs_icon("people"),
           class = "overview-value-box"
@@ -514,7 +530,7 @@ ui <- page_navbar(
         ),
         
         value_box(
-          title = "MMR doses potentially needed",
+          title = "Children eligible for MMR",
           value = textOutput("n_mmr"),
           showcase = bsicons::bs_icon("shield-plus"),
           class = "overview-value-box"
@@ -572,12 +588,13 @@ ui <- page_navbar(
       card(
         class = "overview-table-card",
         card_header("Ranked county priorities"),
+        downloadButton("download_priority_scores", "Export community priority scores (Excel)"),
         DTOutput("priority_table")
       )
     )
   ),
   nav_panel(
-    "Vaccination coverage",
+    "Child Vaccination Coverage",
     layout_sidebar(
       fillable = FALSE,
       sidebar = sidebar(
@@ -608,9 +625,8 @@ ui <- page_navbar(
         tags$p(
           class = "small-note",
           paste0(
-            "The coverage chart and coverage map use the selected age group. ",
-            "The reminder/recall map includes all children aged 2 months ",
-            "through 6 years in the selected geography."
+            "The chart and map use the selected county and age group. ",
+            "See Vaccination Planning for reminder/recall and vaccine needs."
           )
         )
       ),
@@ -627,13 +643,7 @@ ui <- page_navbar(
           showcase = bsicons::bs_icon("shield-check"),
           class = "overview-value-box"
         ),
-        value_box(
-          title = "Active reminder/recall in selected age group",
-          value = textOutput("coverage_reminder_count"),
-          showcase = bsicons::bs_icon("bell"),
-          class = "overview-value-box"
-        ),
-        col_widths = c(4, 4, 4),
+        col_widths = c(6, 6),
         class = "overview-metrics"
       ),
       card(
@@ -659,45 +669,84 @@ ui <- page_navbar(
             leafletOutput("vaccination_coverage_map", height = "430px")
           )
         ),
-        card(
-          full_screen = TRUE,
-          class = "overview-map-card",
-          card_header("Children on active reminder/recall"),
-          tags$p(
-            class = "small-note map-note",
-            paste0(
-              "County-level counts for all children aged 2 months through ",
-              "6 years. All markers use the county coordinate from the Palau ",
-              "county workbook."
-            )
-          ),
-          div(
-            class = "overview-map",
-            leafletOutput("reminder_recall_map", height = "430px")
-          )
-        ),
-        col_widths = c(6, 6),
+        col_widths = 12,
         class = "overview-map-grid"
       )
     )
   ),
-  nav_panel("Community profile",
+  nav_panel("Vaccination Planning",
+    layout_sidebar(
+      fillable = FALSE,
+      sidebar = sidebar(
+        selectInput("planning_jurisdiction", "Geography", choices = geography_choices, selected = "PALAU"),
+        selectInput("planning_age_group", "Age group", choices = coverage_age_choices, selected = "2_59"),
+        p(class = "small-note", "The map and both tables use the selected county and age group. Reminder/recall counts and recommendations come from the ROUTINE report. MMR needs also include children eligible under the Palau analysis rules.")
+      ),
+      layout_columns(
+        value_box(title = "Children selected", value = textOutput("planning_children"),
+                  showcase = bsicons::bs_icon("people"), class = "overview-value-box"),
+        value_box(title = "On reminder/recall", value = textOutput("planning_reminder"),
+                  showcase = bsicons::bs_icon("bell"), class = "overview-value-box"),
+        value_box(title = "Counties with reminder/recall", value = textOutput("planning_counties"),
+                  showcase = bsicons::bs_icon("pin-map"), class = "overview-value-box"),
+        col_widths = c(4, 4, 4)
+      ),
+      card(full_screen = TRUE,
+        card_header("Reminder/recall by county"),
+        p(class = "small-note map-note", "Marker size increases with the number of children on routine reminder/recall."),
+        leafletOutput("planning_reminder_map", height = "460px")
+      ),
+      layout_columns(
+        card(card_header("Children due by vaccine type"), DTOutput("planning_vaccine_table")),
+        card(card_header("Estimated vaccine products needed"), DTOutput("planning_product_table")),
+        col_widths = c(6, 6)
+      )
+    )
+  ),
+  nav_panel("Community Profile (Child)",
             layout_sidebar(
-              sidebar=sidebar(selectInput(
-                "community_id",
-                "County",
-                choices=setNames(
-                  community$community_id[order(community$county)],
-                  str_to_title(str_to_lower(community$county[order(community$county)]))
-                )
-              )),
+              sidebar = sidebar(
+                selectInput(
+                  "community_id",
+                  "County",
+                  choices = setNames(
+                    community$community_id[order(community$county)],
+                    str_to_title(str_to_lower(community$county[order(community$county)]))
+                  )
+                ),
+                tags$p(class = "small-note", "Select a county to review children aged 2–83 months, vaccination coverage, priority, and estimated vaccine needs."),
+                tags$hr(),
+                tags$h5("What the scores mean"),
+                tags$p(class = "small-note", "Scores run from 0 to 100. Higher scores indicate greater vaccination needs or potential for spread and help compare priorities across Palau."),
+                tags$p(
+                  class = "small-note",
+                  tags$strong("Community patient risk — 90%: "),
+                  "Summarizes how far behind children are on vaccines, especially MMR, and time since vaccination. It considers the typical child's score, children with higher scores, and the share classified as high risk."
+                ),
+                tags$p(
+                  class = "small-note",
+                  tags$strong("Transmission potential — 5%: "),
+                  "Combines population density with community patient risk. Higher values indicate greater potential for spread where people live closer together."
+                ),
+                tags$p(
+                  class = "small-note",
+                  tags$strong("High-risk child burden — 5%: "),
+                  "Compares the number of high-risk children across counties. A larger number of children needing attention produces a higher burden score."
+                ),
+                tags$p(class = "small-note", "The High, Moderate, or Low priority level also considers vaccination coverage. A High county with 10 or fewer children is shown as Moderate, while its numerical score stays the same.")
+              ),
               layout_columns(
+                fillable = FALSE,
                 card(card_header("Community profile"), uiOutput("community_profile")),
-                card(card_header("Priority-score components"), plotlyOutput("components_plot", height=330)),
+                card(
+                  card_header("Priority-score components"),
+                  tags$p(class = "small-note", "Bars show component scores before weighting on a shared 0–100 scale. Black markers show the median across Palau counties with children. Labels show each component's weight and points added to the total score."),
+                  plotlyOutput("components_plot", height = "390px", fill = FALSE)
+                ),
                 col_widths=c(5,7)
               ),
               card(
-                card_header("Estimated Vaccine Needs"),
+                card_header("Estimated vaccine needs"),
                 
                 layout_columns(
                   div(
@@ -715,74 +764,20 @@ ui <- page_navbar(
               )
             )
   ),
-  nav_panel("Outreach planner",
-            layout_sidebar(
-              sidebar=sidebar(
-                selectizeInput("plan_communities", "Counties to visit", choices=NULL, multiple=TRUE),
-                numericInput("hub_lat", "Hub latitude", value=7.34027834639506, step=.001),
-                numericInput("hub_lon", "Hub longitude", value=134.477167975299, step=.001),
-                numericInput("teams", "Number of teams", value=1, min=1, max=10),
-                numericInput("speed", "Average travel speed (km/hour)", value=25, min=2),
-                numericInput("workday", "Workday length (hours)", value=8, min=1),
-                numericInput("setup", "Setup time per county (minutes)", value=30, min=0),
-                numericInput("service", "Minutes per child", value=4, min=.5, step=.5),
-                actionButton("optimize", "Generate outreach plan", class="btn-primary"),
-                downloadButton("download_plan", "Export itinerary")
-              ),
-              layout_columns(
-                value_box(title="Counties", value=textOutput("plan_n")),
-                value_box(title="Children targeted", value=textOutput("plan_children")),
-                value_box(title="Travel hours", value=textOutput("plan_travel")),
-                value_box(title="Distance (km)", value=textOutput("plan_distance")),
-                col_widths=c(3,3,3,3)
-              ),
-              card(full_screen=TRUE, card_header("Proposed route"), leafletOutput("route_map", height=540)),
-              card(card_header("Operational itinerary"), DTOutput("itinerary")),
-              card(card_header("Estimated vaccine products needed for selected outreach"), DTOutput("plan_product_table"))
-            )
-  ),
-  nav_panel("Scenario comparison",
-            card(card_header("Scenario calculator"),
-                 layout_columns(
-                   numericInput("scen_children", "Children targeted", 300, min=1),
-                   numericInput("scen_communities", "Counties", 8, min=1),
-                   numericInput("scen_distance", "Route distance (km)", 250, min=0),
-                   col_widths=c(4,4,4)
-                 ),
-                 DTOutput("scenario_table")
-            )
-  ),
-  nav_panel("Data quality & methods",
-            card(card_header("Data readiness"), DTOutput("quality_table")),
-            card(card_header("Prototype methods"),
-                 tags$p("This version uses patient-level immunization data aggregated to Palau counties. Route planning uses a transparent nearest-neighbor heuristic over geodesic distances."),
-                 tags$ul(
-                   tags$li(
-                     paste0(
-                       "Place the latest deidentified analytic dataset in ",
-                       "data/Analytic Code Output/. The preparation script ",
-                       "automatically uses the most recently modified matching file."
-                     )
-                   ),
-                   tags$li(
-                     "Review the provisional Palau county remoteness lookup with program staff."
-                   ),
-                   tags$li(
-                     paste0(
-                       "Population density is calculated from aggregated Census ",
-                       "population and land-area values. Census matches and duplicate ",
-                       "keys are retained as quality-assurance outputs."
-                     )
-                   ),
-                   tags$li(
-                     paste0(
-                       "Replace geodesic travel estimates with validated route-edge ",
-                       "travel times, schedules, fuel, and weather constraints for ",
-                       "production use."
-                     )
-                   )
-                 )
-            )
+  nav_panel("Data Quality & Methods",
+    card(card_header("Data readiness"), DTOutput("quality_table")),
+    card(card_header("Palau analytic rules"),
+      tags$ul(
+        tags$li("Coverage and priority indicators use active roster children aged 2 - 83 months. UTD means up to date for age."),
+        tags$li("ALLVAX improves county mapping only. ROUTINE alone sets reminder/recall membership and supplies vaccine recommendations. MMR needs retain the Palau analysis rules."),
+        tags$li("County assignment preserves a valid roster county. Missing, unknown, or invalid roster counties use ALLVAX, then ROUTINE, clinic-name match, and finally Koror. Assignment sources are retained for data-quality review."),
+        tags$li("Individual risk: 20 points for non-MMR overdue, 55 for MMR overdue, plus up to 25 for time since vaccination over 36 months. MMR not yet eligible contributes zero; missing vaccination dates receive the maximum time contribution."),
+        tags$li("Community patient risk combines 60% median child score, 20% child-score 75th percentile, and 20% percentage scoring at least 70. Final priority combines 90% patient risk, 5% density-adjusted transmission potential, and 5% high-risk child burden."),
+        tags$li("Priority levels use score tertiles, with High overrides for UTD below 30% or MMR UTD below 50%. High counties with 10 or fewer children become Moderate without changing their scores, and follow other Moderate counties in the ranking. Unknown rows with more than 30 children are High for data-quality review."),
+        tags$li("Population density is 2020 Census population divided by land area in square kilometres. Missing density is flagged and uses a neutral density component of 50. Counties without analytic children retain blank scores, coverage and ranks."),
+        tags$li("Scores are relative planning measures, not validated outbreak probabilities.")
+      )
+    )
   )
 )
 
@@ -864,21 +859,7 @@ server <- function(input, output, session) {
     )
   })
   
-  output$coverage_reminder_count <- renderText({
-    x <- coverage_age_data()
-    
-    format(
-      n_distinct(
-        x$patient_id[
-          !is.na(x$onreminder) &
-            x$onreminder == 1
-        ],
-        na.rm = TRUE
-      ),
-      big.mark = ","
-    )
-  })
-  
+
   observeEvent(
     input$coverage_age_group,
     {
@@ -1123,8 +1104,31 @@ server <- function(input, output, session) {
     m
   })
   
+  planning_scope <- reactive({
+    x <- filter_coverage_age(patient, input_or(input$planning_age_group, "2_59"))
+    geography <- input_or(input$planning_jurisdiction, "PALAU")
+    if (!identical(geography, "PALAU")) x <- filter(x, county == geography)
+    x
+  })
+  output$planning_children <- renderText(format(n_distinct(planning_scope()$patient_id), big.mark = ","))
+  output$planning_reminder <- renderText({
+    x <- filter(planning_scope(), onreminder == 1)
+    format(n_distinct(x$patient_id), big.mark = ",")
+  })
+  output$planning_counties <- renderText({
+    x <- filter(planning_scope(), onreminder == 1)
+    n_distinct(x$county, na.rm = TRUE)
+  })
+  output$planning_vaccine_table <- renderDT({
+    datatable(summarise_planning_needs(planning_scope(), planning_vaccine_map, "Vaccine type", "Children due"),
+      rownames = FALSE, class = "compact stripe", options = list(dom = "t", paging = FALSE, ordering = FALSE))
+  })
+  output$planning_product_table <- renderDT({
+    datatable(summarise_planning_needs(planning_scope(), planning_product_map, "Vaccine product", "Doses needed"),
+      rownames = FALSE, class = "compact stripe", options = list(dom = "t", paging = FALSE, ordering = FALSE))
+  })
   reminder_map_data <- reactive({
-    coverage_scope() %>%
+    planning_scope() %>%
       filter(
         onreminder == 1,
         !is.na(reminder_location),
@@ -1158,7 +1162,7 @@ server <- function(input, output, session) {
       )
   })
   
-  output$reminder_recall_map <- renderLeaflet({
+  output$planning_reminder_map <- renderLeaflet({
     x <- reminder_map_data()
     
     validate(
@@ -1180,7 +1184,7 @@ server <- function(input, output, session) {
         popup = ~paste0(
           "<b>", map_location, "</b><br>",
           "County: ", color_group, "<br>",
-          "Active reminder/recall: ", active_reminder
+          "Routine reminder/recall: ", active_reminder
         )
       )
     
@@ -1201,14 +1205,14 @@ server <- function(input, output, session) {
     x <- community %>%
       filter(is.na(priority_score) | priority_score >= min_priority)
     if (isTRUE(input$ready_only)) {
-      x <- x %>% filter(data_quality_flag == "Ready")
+      x <- x %>% filter(!is.na(latitude), !is.na(longitude))
     }
     x
   })
   coverage_filtered <- reactive({
     x <- community
     if (isTRUE(input$ready_only)) {
-      x <- x %>% filter(data_quality_flag == "Ready")
+      x <- x %>% filter(!is.na(latitude), !is.na(longitude))
     }
     x
   })
@@ -1220,7 +1224,10 @@ server <- function(input, output, session) {
       filtered()$priority_group == "High",
       na.rm = TRUE
     ))
-  output$n_mmr <- renderText(format(sum(filtered()$mmr_not_utd_n), big.mark=","))
+  output$n_mmr <- renderText({
+    ids <- filtered()$community_id
+    format(sum(patient$need_mmr[patient$community_id %in% ids] == 1, na.rm = TRUE), big.mark = ",")
+  })
   
   output$overview_map <- renderLeaflet({
     x <- filtered() %>% filter(!is.na(latitude), !is.na(longitude))
@@ -1238,7 +1245,7 @@ server <- function(input, output, session) {
                        popup=~paste0("<b>", county, "</b><br>Children: ", child_population,
                                      "<br>Not UTD: ", children_not_utd,
                                      "<br>Priority score: ", priority_score,
-                                     "<br>Priority group: ", priority_group,
+                                     "<br>Priority level: ", priority_group,
                                      "<br>Readiness: ", data_quality_flag)) %>%
       addLegend(
         position = "bottomright",
@@ -1295,13 +1302,14 @@ server <- function(input, output, session) {
         transmute(
           `Priority Rank` = priority_rank,
           `County` = county,
-          `Child Population` = child_population,
+          `Number of Children` = child_population,
+          `UTD Coverage (%)` = round(utd_coverage, 1),
           `Children Not UTD` = children_not_utd,
           `UTD Coverage Excluding MMR (%)` = round(utd_no_mmr_coverage, 1),
           `MMR Coverage (%)` = round(mmr_coverage, 1),
           `Median Months Since Vaccination` = round(median_months_since_vax, 1),
           `Priority Score` = priority_score,
-          `Priority Group` = priority_group,
+          `Priority Level` = priority_group,
           `Data Quality Flag` = data_quality_flag
         ),
       options = list(
@@ -1330,7 +1338,7 @@ server <- function(input, output, session) {
       tags$hr(),
 
       tags$p(
-        strong("Priority: "),
+        strong("Priority score and level: "),
         ifelse(
           is.na(x$priority_score),
           "— (no analytic patient data)",
@@ -1414,83 +1422,73 @@ server <- function(input, output, session) {
       need(x$child_population > 0, "No patient-level score components are available for this county.")
     )
     
-    d <- tibble::tibble(
-      component = c(
-        "Community patient risk",
-        "Access / remoteness",
-        "Low-density access difficulty",
-        "High-density transmission potential",
-        "High-risk child burden"
-      ),
-      
-      component_score = c(
-        x$community_patient_risk_component,
-        x$access_component,
-        x$low_density_component_for_score,
-        x$transmission_component,
-        x$burden_component
-      ),
-      
-      weight = c(
-        0.90,
-        0.01,
-        0.01,
-        0.04,
-        0.04
+    component_columns <- c(
+      "community_patient_risk_component", "transmission_component", "burden_component"
+    )
+    component_labels <- c(
+      "Community patient risk", "High-density transmission potential", "High-risk child burden"
+    )
+    weights <- c(0.90, 0.05, 0.05)
+    scores <- as.numeric(unlist(x[component_columns], use.names = FALSE))
+    comparison <- community %>% filter(child_population > 0)
+    medians <- vapply(comparison[component_columns], function(value) {
+      if (all(is.na(value))) NA_real_ else median(value, na.rm = TRUE)
+    }, numeric(1))
+    score_label <- function(value) ifelse(is.na(value), "N/A", sprintf("%.1f", value))
+    rows <- c(3, 2, 1)
+    shapes <- annotations <- list()
+
+    for (i in seq_along(rows)) {
+      row <- rows[i]
+      shapes[[length(shapes) + 1]] <- list(
+        type = "rect", x0 = 0, x1 = 100, y0 = row - 0.10, y1 = row + 0.10,
+        fillcolor = "#e8edf2", line = list(width = 0), layer = "below"
       )
-    ) %>%
-      mutate(
-        weighted_points = component_score * weight,
-        
-        component = factor(
-          component,
-          levels = rev(component)
+      if (!is.na(medians[i])) {
+        shapes[[length(shapes) + 1]] <- list(
+          type = "line", x0 = medians[i], x1 = medians[i],
+          y0 = row - 0.17, y1 = row + 0.17,
+          line = list(color = "#172b4d", width = 3)
         )
+      }
+      annotations[[length(annotations) + 1]] <- list(
+        x = 0, y = row + 0.32, xanchor = "left", showarrow = FALSE,
+        text = paste0("<b>", component_labels[i], "</b>"), font = list(size = 12)
       )
-    
-    plot_ly(
-      d,
-      x = ~component_score,
-      y = ~component,
-      type = "bar",
-      orientation = "h",
-      customdata = ~weighted_points,
-      
-      text = ~paste0(
-        "<b>", component, "</b>",
-        "<br>Component score: ",
-        round(component_score, 1),
-        " / 100",
-        "<br>Weight: ",
-        round(weight * 100),
-        "%",
-        "<br>Contribution to priority score: ",
-        round(weighted_points, 1),
-        " points"
-      ),
-      
-      hoverinfo = "text"
-    ) %>%
+      annotations[[length(annotations) + 1]] <- list(
+        x = 0, y = row - 0.31, xanchor = "left", showarrow = FALSE,
+        text = paste0(
+          "Score ", score_label(scores[i]), "/100 · Weight ", weights[i] * 100,
+          "%<br>Adds ", score_label(scores[i] * weights[i]),
+          " points · Median ", score_label(medians[i])
+        ), align = "left", font = list(size = 11, color = "#425466")
+      )
+    }
+
+    plot_ly() %>%
+      add_bars(
+        x = scores, y = rows, orientation = "h", width = 0.20,
+        marker = list(color = "#167d9a"),
+        text = paste0(
+          "<b>", component_labels, "</b><br>Score: ", score_label(scores), "/100",
+          "<br>County median: ", score_label(medians),
+          "<br>Weight: ", weights * 100, "%",
+          "<br>Contribution: ", score_label(scores * weights), " points"
+        ), hoverinfo = "text", textposition = "none"
+      ) %>%
       layout(
+        shapes = shapes, annotations = annotations, showlegend = FALSE,
         xaxis = list(
-          title = "Component score (0–100)",
-          range = c(0, 100)
+          title = "Component score (before weighting)", range = c(0, 100),
+          tickvals = seq(0, 100, 25), fixedrange = TRUE
         ),
-        
         yaxis = list(
-          title = "",
-          automargin = TRUE
+          title = "", range = c(0.45, 3.55), showticklabels = FALSE,
+          showgrid = FALSE, zeroline = FALSE, fixedrange = TRUE
         ),
-        
-        margin = list(
-          l = 235,
-          r = 25,
-          t = 20,
-          b = 55
-        ),
-        
-        showlegend = FALSE
-      )
+        margin = list(l = 15, r = 15, t = 10, b = 55)
+      ) %>%
+      config(displayModeBar = FALSE)
   })
   output$vax_table <- renderDT({
     
@@ -1589,8 +1587,8 @@ server <- function(input, output, session) {
       ) %>%
       arrange(product) %>%
       transmute(
-        `Vaccine product type` = as.character(product),
-        `Number of Doses` = doses_needed
+        `Vaccine product` = str_replace_all(as.character(product), "_Single$", " single"),
+        `Doses needed` = doses_needed
       )
     
     datatable(
@@ -1618,203 +1616,17 @@ server <- function(input, output, session) {
     )
   })
   
-  observe({
-    opts <- community %>%
-      filter(data_quality_flag == "Ready") %>%
-      arrange(priority_rank)
-
-    updateSelectizeInput(
-      session,
-      "plan_communities",
-      choices = setNames(opts$community_id, paste0(opts$county, " (", opts$priority_score, ")")),
-      selected = head(opts$community_id, 8),
-      server = TRUE
-    )
-  })
-  plan <- eventReactive(input$optimize, {
-    selected_counties <- input_or(
-      input$plan_communities,
-      character()
-    )
-    stops <- community %>%
-      filter(community_id %in% selected_counties)
-
-    nearest_neighbor_route(
-      stops,
-      input_or(input$hub_lon, 134.477167975299),
-      input_or(input$hub_lat, 7.34027834639506),
-      input_or(input$speed, 25),
-      input_or(input$service, 4),
-      input_or(input$setup, 30),
-      input_or(input$workday, 8),
-      input_or(input$teams, 1)
-    )
-  }, ignoreNULL = FALSE, ignoreInit = FALSE)
-  output$plan_n <- renderText(if(nrow(plan()$summary)) plan()$summary$communities else 0)
-  output$plan_children <- renderText(if(nrow(plan()$summary)) plan()$summary$children_targeted else 0)
-  output$plan_travel <- renderText(if(nrow(plan()$summary)) plan()$summary$total_travel_hours else 0)
-  output$plan_distance <- renderText(if(nrow(plan()$summary)) plan()$summary$total_distance_km else 0)
-  output$route_map <- renderLeaflet({
-    it <- plan()$itinerary
-    hub_lon <- input_or(input$hub_lon, 134.477167975299)
-    hub_lat <- input_or(input$hub_lat, 7.34027834639506)
-
-    m <- leaflet() %>%
-      add_dashboard_basemap() %>%
-      addMarkers(hub_lon, hub_lat, label = "Departure hub")
-
-    if (nrow(it)) {
-      for (tm in unique(it$team)) {
-        z <- it[it$team == tm, ]
-        m <- m %>%
-          addPolylines(
-            lng = c(hub_lon, z$longitude),
-            lat = c(hub_lat, z$latitude),
-            weight = 3,
-            label = paste("Team", tm)
-          ) %>%
-          addCircleMarkers(
-            data = z,
-            lng = ~longitude,
-            lat = ~latitude,
-            radius = 7,
-            label = ~paste0(
-              "Team ", team, " stop ", stop_sequence, ": ", county
-            ),
-            popup = ~paste0(
-              "<b>", county, "</b><br>",
-              "Children targeted: ", children_not_utd, "<br>",
-              "Day: ", day
-            )
-          )
-      }
+  output$download_priority_scores <- downloadHandler(
+    filename = function() paste0("Community Priority Score_", format(Sys.Date(), "%m%d%y"), ".xlsx"),
+    content = function(file) {
+      destination <- tempfile("palau-priority-")
+      on.exit(unlink(destination, recursive = TRUE), add = TRUE)
+      metadata <- read_csv(dashboard_files[["metadata"]], show_col_types = FALSE)
+      workbook <- export_community_priority_scores(community, destination,
+        source_file = metadata$patient_source[[1]], data_as_of = dashboard_as_of)
+      if (!file.copy(workbook, file, overwrite = TRUE)) stop("Could not create the priority download.")
     }
-
-    m
-  })
-  output$plan_product_table <- renderDT({
-    product_order <- c(
-      "PedVaxHib",
-      "Vaxelis",
-      "Pediarix",
-      "DTaP_Single",
-      "IPV_Single",
-      "MMR_Single",
-      "Prevnar",
-      "RotaTeq"
-    )
-    
-    product_table_data <- product_needs %>%
-      filter(
-        community_id %in% input_or(input$plan_communities, character())
-      ) %>%
-      group_by(product) %>%
-      summarise(
-        doses_needed = sum(doses_needed, na.rm = TRUE),
-        .groups = "drop"
-      ) %>%
-      complete(
-        product = product_order,
-        fill = list(doses_needed = 0)
-      ) %>%
-      mutate(
-        product = factor(product, levels = product_order)
-      ) %>%
-      arrange(product) %>%
-      transmute(
-        `Vaccine Product Type` = as.character(product),
-        `Number of Doses Needed` = doses_needed
-      )
-    
-    datatable(
-      product_table_data,
-      rownames = FALSE,
-      class = "compact stripe",
-      options = list(
-        dom = "t",
-        ordering = FALSE,
-        paging = FALSE,
-        searching = FALSE,
-        info = FALSE,
-        autoWidth = TRUE,
-        columnDefs = list(
-          list(className = "dt-left", targets = 0),
-          list(className = "dt-center", targets = 1)
-        )
-      )
-    )
-  })
-  output$itinerary <- renderDT({
-    it <- plan()$itinerary
-    
-    itinerary_table_data <- it %>%
-      transmute(
-        `Team` = team,
-        `Day` = day,
-        `Stop Sequence` = stop_sequence,
-        `County` = county,
-        `Priority Score` = round(priority_score, 1),
-        `Children Targeted` = children_not_utd,
-        `Leg Distance (km)` = round(leg_distance_km, 1),
-        `Travel Minutes` = round(travel_minutes),
-        `Service Minutes` = round(service_minutes),
-        `Cumulative Hours` = round(cumulative_hours, 1)
-      )
-    
-    datatable(
-      itinerary_table_data,
-      options = list(
-        pageLength = 15,
-        scrollX = TRUE,
-        autoWidth = TRUE
-      ),
-      rownames = FALSE
-    )
-  })
-  output$download_plan <- downloadHandler(filename=function() paste0("shore_to_shot_itinerary_",Sys.Date(),".csv"),content=function(file) write_csv(plan()$itinerary,file))
-  
-  output$scenario_table <- renderDT({
-    scenario_distance <- input_or(input$scen_distance, 250)
-    scenario_counties <- input_or(input$scen_communities, 8)
-    scenario_children <- input_or(input$scen_children, 300)
-
-    scenarios <- data.frame(
-      Scenario = c(
-        "Lean resources",
-        "Base plan",
-        "Expanded response",
-        "High-capacity response"
-      ),
-      Teams = c(1, 2, 3, 4),
-      Speed_kmh = c(18, 25, 30, 30),
-      Workday_hours = c(8, 8, 10, 10)
-    ) %>%
-      mutate(
-        Estimated_travel_hours = round(scenario_distance / Speed_kmh, 1),
-        Estimated_service_hours = round(scenario_counties * .5 + scenario_children * 4 / 60, 1),
-        Estimated_team_days = ceiling((Estimated_travel_hours + Estimated_service_hours) / (Teams * Workday_hours)),
-        Children_per_team_day = round(scenario_children / Estimated_team_days / Teams)
-      ) %>%
-      transmute(
-        `Scenario` = Scenario,
-        `Teams` = Teams,
-        `Speed (km/hour)` = Speed_kmh,
-        `Workday Hours` = Workday_hours,
-        `Estimated Travel Hours` = Estimated_travel_hours,
-        `Estimated Service Hours` = Estimated_service_hours,
-        `Estimated Team Days` = Estimated_team_days,
-        `Children per Team Day` = Children_per_team_day
-      )
-    
-    datatable(
-      scenarios,
-      rownames = FALSE,
-      options = list(
-        dom = 't',
-        autoWidth = TRUE
-      )
-    )
-  })
+  )
   output$quality_table <- renderDT(
     datatable(
       community %>%

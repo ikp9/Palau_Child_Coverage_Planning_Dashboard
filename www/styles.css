@@ -11,6 +11,13 @@ body {
   color: var(--palau-ink);
 }
 
+.data-as-of {
+  margin: 0;
+  padding: 0.8rem 1.25rem;
+  color: var(--palau-navy);
+  font-weight: 600;
+}
+
 .navbar {
   box-shadow: 0 2px 10px rgba(0, 36, 67, 0.16);
 }

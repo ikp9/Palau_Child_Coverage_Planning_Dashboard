@@ -3,6 +3,9 @@
 .RData
 .Ruserdata
 
+# Local validation logs can contain patient data.
+tmp/
+
 # Ignore only the specific raw data folder containing PII
 data/Raw Patient Data
 
